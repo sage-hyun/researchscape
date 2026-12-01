@@ -84,7 +84,7 @@ test('duplicate-only import persists, deduplicates, restores and suggests a manu
   const id=created.job.id,job=h.imports.view(id),state=h.imports.reviewState(id);
   assert.equal(job.duplicateReview.proposed,1);assert.equal(job.duplicateReview.errors.length,0);assert.equal(h.writes,0);assert.deepEqual(h.decisions,{});assert.equal(state.duplicateRows[0].status,'proposed');
   const queue=h.workspace.view({importId:id}),row=queue.rows.find(r=>r.candidateId==='name:alpha');
-  assert.ok(row.mergeSuggestions.includes('name:beta'));assert.equal(row.duplicateRecommendations[0].decision,'same_paper');assert.equal(row.defaultAction,'');assert.equal(row.statusGroup,'pending');
+  assert.ok(row.mergeSuggestions.includes('name:beta'));assert.equal(row.duplicateRecommendations[0].decision,'same_paper');assert.equal(row.defaultAction,'merge');assert.equal(row.targetPaperId,'name:beta');assert.equal(row.readiness,'needs-confirmation');assert.equal(row.statusGroup,'pending');
   assert.throws(()=>h.workspace.apply({importId:id,selections:[]}),e=>e.code==='APPROVAL_REQUIRED');
   assert.equal(h.imports.create(value).duplicate,true);h.imports=h.manager();assert.equal(h.imports.latest().id,id);assert.equal(h.imports.view(id).duplicateReview.proposed,1);
   // Explicit merge writes via the existing human approval path and records application.

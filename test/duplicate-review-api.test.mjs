@@ -29,7 +29,7 @@ test('HTTP duplicate download, partial import, restart and explicit merge preser
     assert.equal((await ready(id)).duplicateReview.proposed,1);assert.equal(await fs.readFile(path.join(state,'bibliography-decisions.json'),'utf8').catch(()=>null),null,'import must not approve a merge');
     await stop();await start();assert.equal((await get('/api/bibliography')).reviewImport.id,id);
     const q=await get('/api/bibliography/review/queue?'+new URLSearchParams({importId:id,status:'pending'})),row=q.rows.find(r=>r.mergeSource.paperId===pair.paperIds[0]),target=q.libraryTargets.find(t=>t.paperId===pair.paperIds[1]);
-    assert.ok(row.mergeSuggestions.includes(target.paperId));assert.equal(row.defaultAction,'');
+    assert.ok(row.mergeSuggestions.includes(target.paperId));assert.equal(row.defaultAction,'merge');assert.equal(row.targetPaperId,target.paperId);assert.equal(row.readiness,'needs-confirmation');
     const selection={candidateId:row.candidateId,token:row.token,action:'merge',targetPaperId:target.paperId,targetToken:target.token};
     assert.equal((await post('/api/bibliography/review/queue/apply',{importId:id,selections:[selection]})).httpStatus,400);
     assert.equal((await post('/api/bibliography/review/queue/apply',{importId:id,approved:true,selections:[selection]})).merged,1);

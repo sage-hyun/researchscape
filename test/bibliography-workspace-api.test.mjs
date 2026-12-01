@@ -27,6 +27,10 @@ test('unified HTTP review approves weak identifiers and excludes selected non-pa
     assert.equal(imported.status,202);const importId=imported.job.id;
     for(let i=0;i<100;i++){if(!(await get('/api/bibliography/review/import?id='+importId)).running)break;await new Promise(r=>setTimeout(r,20));}
     const rows=await queue({importId,status:'needs-manual-review',evidence:'external-identifier'});assert.equal(rows.total,1);const row=rows.rows[0];assert.equal(row.selectable,true);assert.equal(row.manualConfirmation,true);assert.equal(row.recordId,record.id);assert.equal(row.verification.status,'weak-link');assert.equal(JSON.stringify(rows).includes('KEEP0001'),false);
+    assert.equal((await queue({importId,status:'approvable',evidence:'external-identifier'})).total,0);
+    const confirmation=await queue({importId,status:'needs-confirmation',issue:'identity',evidence:'external-identifier',ids:'selectable'});assert.equal(confirmation.total,1);assert.equal(confirmation.selections[0].candidateId,row.candidateId);
+    const conversationView=await get('/api/paper?'+new URLSearchParams({id:row.contextPaperId}));assert.equal(conversationView.mentions[0].conversationId,'fixture-conversation');assert.ok(conversationView.mentions[0].excerpt.includes('CoMA'));
+    const context=await get('/api/context?'+new URLSearchParams({cid:conversationView.mentions[0].conversationId,mid:conversationView.mentions[0].messageId}));assert.ok(context.messages.some(m=>m.target&&m.text.includes('CoMA')));
     assert.equal(rows.evidenceCatalog.length,10);assert.equal(rows.evidenceCounts['external-identifier'],1);assert.equal(row.evidencePriority,5);
     const ordered=await queue({importId,sort:'evidence'});assert.ok(ordered.rows.every((r,i)=>!i||ordered.rows[i-1].evidencePriority<=r.evidencePriority));
     assert.equal((await get('/api/paper?id=name%3Acoma')).paper.metadata,null);

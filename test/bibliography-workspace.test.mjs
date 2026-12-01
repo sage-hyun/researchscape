@@ -6,6 +6,7 @@ import {reconcileIndex} from '../lib/reconcile.mjs';
 import {BibliographyWorkspace,reviewStatusGroup} from '../lib/bibliography-workspace.mjs';
 import {REVIEW_EVIDENCE,evidenceOrder} from '../lib/review-evidence.mjs';
 import {EVIDENCE_TYPES} from '../lib/bibliography-review.mjs';
+import {duplicateSubject} from '../lib/duplicate-review.mjs';
 import {FigureManager} from '../lib/figure-manager.mjs';
 import {matchLibrary,prepareLibrary} from '../lib/pdf-library.mjs';
 
@@ -122,6 +123,31 @@ test('negative or incomplete verification overrides optimistic LLM evidence labe
   assert.equal(evidenceOrder({evidence:[...claimed.evidence,{type:'insufficient-evidence'}]}).evidencePriority,9);
   assert.equal(evidenceOrder({evidence:[...claimed.evidence,{type:'possible-work-version'}]}).evidencePriority,8);
   assert.deepEqual(evidenceOrder({evidence:[...claimed.evidence,...claimed.evidence]}).evidenceTypes,['identifier-match']);
+});
+
+test('approval-readiness partitions pending rows while issue and evidence filters compose across pages and bulk selections',()=>{
+  const h=fixture(),coma=h.imported.rows.find(r=>r.candidateId==='name:coma');coma.verification.status='lookup-failed';coma.evidence=[{type:'exact-title',detail:'An optimistic LLM label is not identity proof.'}];
+  const all=h.workspace.view({importId:'fixture',status:'all'}),before=structuredClone([h.decisions,h.reviews,h.raw,h.imported]);
+  const ready=h.workspace.view({importId:'fixture',status:'approvable'}),confirm=h.workspace.view({importId:'fixture',status:'needs-confirmation'});
+  assert.equal(ready.total+confirm.total,all.groups.pending);assert.equal(ready.total,0);
+  const q=h.workspace.view({importId:'fixture',status:'needs-confirmation',issue:'blocked',evidence:'exact-title',ids:'selectable',limit:1});
+  assert.equal(q.total,1);assert.equal(q.rows[0].candidateId,'name:coma');assert.equal(q.selections.length,1);assert.ok(q.selections[0].allowedActions.includes('dismiss'));assert.equal(q.issueCounts.blocked,1);
+  assert.equal(q.rows[0].contextPaperId,h.resolved.redirects['name:coma']);assert.equal(JSON.stringify(q).includes('KEEP0001'),false);
+  assert.equal(h.workspace.view({importId:'fixture',status:'needs-confirmation',issue:'no-candidate'}).total,2);
+  assert.deepEqual([h.decisions,h.reviews,h.raw,h.imported],before);assert.equal(h.writes,0);
+  assert.throws(()=>h.workspace.view({issue:'invented'}),e=>e.code==='INVALID_FILTER');
+});
+
+test('a stale ResNet pair uses current official metadata to preselect its first existing target without approving it',()=>{
+  const h=fixture(),published=h.store.records['doi:10.1234/resnet'],id={key:'arxiv:1512.03385',kind:'arxiv',value:'1512.03385',url:'https://arxiv.org/abs/1512.03385'};
+  h.store.records[id.key]={id:id.key,title:published.title,provider:'arXiv',identifiers:[id],authors:[],url:id.url};
+  h.decisions['name:resnet']={action:'match',recordId:id.key,updatedAt:'previous-manual'};h.decisions['name:nmal']={action:'match',recordId:published.id};h.refresh();
+  const subjects=[id.key,published.id].map(key=>duplicateSubject(h.resolved.papers.find(p=>p.id===key)));subjects[0].title='A Previously Exported Title';
+  h.imported.duplicateRows=[{status:'proposed',pairId:'fixture',paperIds:[id.key,published.id],decision:'same_paper',subjects,evidence:[]}];
+  const before=structuredClone(h.decisions),row=h.row('name:resnet');assert.equal(row.duplicateRecommendations[0].stale,true);assert.equal(row.defaultAction,'merge');assert.equal(row.targetPaperId,published.id);assert.equal(row.recommendedMergeTarget.paperId,published.id);
+  assert.ok(row.recommendedMergeTarget.reasons.includes('현재 공식 제목 일치'));assert.match(row.recommendedMergeTarget.warning,/식별자가 다릅니다/);assert.equal(row.readiness,'needs-confirmation');assert.deepEqual(h.decisions,before);assert.equal(h.writes,0);
+  const selected=h.workspace.view({importId:'fixture',status:'pending',search:'ResNet',ids:'selectable'}).selections[0];assert.equal(selected.targetPaperId,published.id);assert.ok(selected.targetToken);
+  h.imported.duplicateRows=[];assert.equal(h.row('name:resnet').defaultAction,'','completed decisions never become a default bulk merge');assert.equal(h.row('name:resnet').recommendedMergeTarget.paperId,published.id);
 });
 
 test('a contradictory OpenAlex record stays blocked without suppressing an independent clean arXiv candidate',()=>{
