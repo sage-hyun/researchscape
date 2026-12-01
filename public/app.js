@@ -31,8 +31,18 @@ const sourceFilterLabels={all:'전체 대화','non-coursework':'수업·과제 �
 const categoryBadges=counts=>Object.entries(categoryLabels).filter(([key])=>counts?.[key]).map(([key,name])=>`<span class="source-tag ${key}">${name} ${num(counts[key])}</span>`).join('');
 let state={papers:[],selected:null,filtered:[],view:'graph',role:'',offset:0,mentions:[],metric:'count',range:{from:'',to:'',category:'all',project:''}}, renderVersion=0, detailVersion=0, loadVersion=0, lastFocus=null;
 const scopedUrl=(url,params={},range=state.range)=>url+'?'+new URLSearchParams({...range,...params});
+// Modal dialogs live in the browser's top layer, which no z-index can reach. A manual popover is
+// placed in the same layer each time it opens, so the toast shows above whichever dialog is open.
+const toastBox=$('#toast'),toastLayer=typeof toastBox.showPopover==='function';
+if(toastLayer)toastBox.popover='manual';
 let toastTimer;
-function toast(message){$('#toast').textContent=message;$('#toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').hidden=true,4500);}
+function hideToast(){if(toastLayer&&toastBox.matches(':popover-open'))toastBox.hidePopover();toastBox.hidden=true;}
+function toast(message){
+  toastBox.textContent=message;clearTimeout(toastTimer);
+  if(toastLayer){if(toastBox.matches(':popover-open'))toastBox.hidePopover();toastBox.hidden=false;toastBox.showPopover();}
+  else{const host=[...document.querySelectorAll('dialog[open]')].at(-1)||document.body;if(toastBox.parentElement!==host)host.append(toastBox);toastBox.hidden=false;}
+  toastTimer=setTimeout(hideToast,4500);
+}
 async function api(url,options={}) {
   const res=await fetch(appUrl(url),{...options,headers:options.body?{'Content-Type':'application/json'}:undefined});
   const data=await res.json();if(!res.ok){const error=new Error(data.error||'요청에 실패했습니다.');error.code=data.code;error.status=res.status;throw error;}return data;

@@ -5,6 +5,7 @@
 import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import os from 'node:os';
+import zlib from 'node:zlib';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
@@ -46,6 +47,12 @@ try{
   };
   const run=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw new Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;};
   const until=async(expression,label=expression)=>{for(let i=0;i<300;i++){if(await run(expression))return;await new Promise(r=>setTimeout(r,100));}throw new Error('Timed out waiting for '+label+' · '+await run('document.querySelector("#bibImportStatus")?.textContent+" | "+document.querySelector("#bibReviewPreview")?.textContent.slice(0,300)'));};
+  // One rendered pixel from a 1×1 PNG: the bytes after the scanline filter byte are its RGB(A).
+  const pixel=async(x,y)=>{
+    const png=Buffer.from((await call('Page.captureScreenshot',{format:'png',clip:{x,y,width:1,height:1,scale:1}})).data,'base64'),idat=[];
+    for(let at=8;at<png.length;){const length=png.readUInt32BE(at);if(png.toString('ascii',at+4,at+8)==='IDAT')idat.push(png.subarray(at+8,at+8+length));at+=12+length;}
+    return [...zlib.inflateSync(Buffer.concat(idat)).subarray(1,4)];
+  };
   const shot=async name=>{const {data:image}=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(path.join(shots,name),Buffer.from(image,'base64'));};
   const visible=selector=>run(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return !!e&&e.checkVisibility();})()`);
   const text=selector=>run(`document.querySelector(${JSON.stringify(selector)})?.textContent||''`);
@@ -104,6 +111,15 @@ try{
   assert.equal(approvals[0]?.selections?.length,599);assert.deepEqual(approvals[0].selections.filter(s=>!['match','separate','dismiss'].includes(s.action)||typeof s.candidateId!=='string'||typeof s.token!=='string'||s.action==='match'&&typeof s.recordId!=='string'),[]);
   await until('document.querySelector("#bibImportStatus")?.textContent.includes("적용 599건")','explicit approval');
   assert.equal(dialogs.length,0,'the single final approval button replaces an extra confirmation dialog');
+  // The confirmation toast is drawn above the open modal dialog, not behind it.
+  await until('!document.querySelector("#toast").hidden','approval toast');
+  assert.equal(await run('document.querySelector("#toast").textContent'),'승인한 서지 검토를 저장했습니다.');
+  // Everything outside a modal dialog is inert, so hit-testing cannot show what is drawn on top.
+  // Read the rendered pixel in the toast's padding instead: the toast colour only if it is in front.
+  assert.ok(await run('document.querySelector("#bibliographyDialog").open'));
+  const [x,y]=await run('(()=>{const r=document.querySelector("#toast").getBoundingClientRect();return [r.left+scrollX+10,r.top+scrollY+6];})()'),[red,green,blue]=await pixel(x,y);
+  assert.ok(Math.abs(red-0x31)<=3&&Math.abs(green-0x4f)<=3&&Math.abs(blue-0x39)<=3,`toast is drawn above the bibliography dialog (pixel ${red},${green},${blue})`);
+  await shot('review-toast.png');
   assert.equal(Object.keys(JSON.parse(await fs.readFile(path.join(state,'bibliography-decisions.json'),'utf8'))).length,599);
   await until('document.querySelector("#bibBundleInfo").textContent.includes("621건")','remaining candidates');
   await change('bibQueueStatus','completed');await until('document.querySelector("#bibQueueSummary").textContent.includes("현재 필터 599건")','completed group');
