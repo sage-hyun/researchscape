@@ -66,6 +66,12 @@ try{
   await until('document.querySelector("#bibBundleInfo").textContent.includes("1,220건")','bundle totals');
 
   // ---- unified queue, with no separate candidate section or per-row buttons ----
+  const change=(id,value)=>run(`(()=>{const e=document.querySelector(${JSON.stringify('#'+id)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('change'));})()`);
+  assert.equal(await run('document.querySelector("[data-review-view=first]").getAttribute("aria-pressed")'), 'true');
+  assert.equal(await run('document.querySelector("#bibReviewFilters").open'),false);
+  assert.equal(await visible('#bibBulkAction'),true,'bulk options are visible with filters closed');
+  assert.equal(await visible('#bibSelectFiltered.button'),true,'select all uses the shared button style');
+  await change('bibQueueStatus','pending');
   await until('document.querySelectorAll(".bib-row").length===50','initial unified queue');
   assert.equal(await run('document.querySelectorAll("#bibQueueEvidence option").length'),12,'all ten types, all and missing evidence');
   assert.equal(await run('document.querySelectorAll("#bibEvidenceGuide li").length'),10);
@@ -73,6 +79,10 @@ try{
   assert.equal(await run('document.querySelector("#bibAdvanced").open'),false);
   assert.equal(await run('document.querySelectorAll(".bib-row button:not([data-review-conversations])").length'),0);
   assert.equal(await run('document.querySelectorAll("[data-review-conversations]").length'),50,'one conversation button per real candidate');
+  assert.ok(await run('[...document.querySelectorAll("[data-review-choice]")].every(s=>new Set([...s.options].map(o=>o.text)).size===s.options.length)'),'each action appears once regardless of the number of records');
+  assert.equal(await run('document.querySelectorAll(".bib-row-details[open]").length'),0,'long review evidence is collapsed');
+  assert.ok(await run('document.querySelector("[data-review-view]").classList.contains("tab")'),'review reuses the main tabs');
+  assert.ok(await run('!document.querySelector(".bib-candidate-meta")'),'candidate IDs stay out of row headers');
   assert.ok((await text('#bibBundleInfo')).includes('파일 1개'));
   const href=await run('document.querySelector("#bibBundleDownload").href'),bundle=await(await fetch(href)).json();assert.equal(bundle.total,1220);
   const proposed=new Map(proposedIds.map(i=>['name:orph'+i+'lab',i])),evidence=[{type:'explicit-alias-expansion',detail:'Fixture evidence for the browser check.'}];
@@ -86,30 +96,69 @@ try{
   assert.equal(queue.counts.ready,913);assert.equal(queue.counts['needs-manual-review'],1);assert.equal(queue.counts.error,1);assert.equal(queue.total,1221,'duplicate import rows appear once');
   assert.equal(await run('document.querySelectorAll("[data-review-approve]:checked").length'),0);
   assert.equal(await fs.readFile(path.join(state,'bibliography-decisions.json'),'utf8').catch(()=>null),null);
-  const change=(id,value)=>run(`(()=>{const e=document.querySelector(${JSON.stringify('#'+id)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('change'));})()`);
+  const priority=await(await fetch(base+'/api/bibliography/review/queue?'+new URLSearchParams({importId,lane:'first',sort:'priority'}))).json();
+  const verified=await(await fetch(base+'/api/bibliography/review/queue?'+new URLSearchParams({importId,lane:'verified',ids:'selectable'}))).json();
+  assert.ok(priority.total>0);
+  assert.equal(priority.priorityCounts.verified,verified.selections.length);
+  assert.ok(priority.rows.every((r,i,rows)=>r.priorityGroup!=='later'&&(!i||rows[i-1].priorityOrder<=r.priorityOrder)));
+  await run('document.querySelector("[data-review-view=first]").click()');
+  await until('document.querySelector("[data-review-view=first]").getAttribute("aria-pressed")==="true"&&!document.querySelector("#bibReviewPreview").inert&&document.querySelector(".bib-row[data-review-priority=verified], .bib-row[data-review-priority=quick]")','priority review');
+  if(verified.total){
+    await run('document.querySelector("#bibSelectVerified").click()');
+    await until(`document.querySelector("#bibReviewApply").textContent.includes(${JSON.stringify(verified.total.toLocaleString('en-US')+'건')})`,'select verified only');
+    assert.equal(await run('document.querySelectorAll(".bib-row:not([data-review-priority=verified]) [data-review-approve]:checked").length'),0);
+    await run('document.querySelector("#bibClearSelected").click()');
+  }
+  await shot('review-priority.png');
+  assert.ok(await run(`(()=>{
+    const fetch=window.fetch;
+    window.fetch=(url,...options)=>{
+      if(!String(url).includes('lane=later'))return fetch(url,...options);
+      window.fetch=fetch;
+      return Promise.reject(new Error('Fixture queue unavailable'));
+    };
+    const tab=document.querySelector("[data-review-view=later]");
+    tab.click();
+    return tab.getAttribute('aria-pressed')==='true'&&document.querySelector('#bibReviewPreview').inert
+      &&document.querySelector('#bibQueueProgress').textContent.includes('불러오는 중');
+  })()`),'switching lists shows loading and highlights the requested tab immediately');
+  await until('document.querySelector("#bibQueueRetry")&&!document.querySelector("#bibQueueRetry").disabled','failed queue load is retryable');
+  assert.equal(await visible('#bibQueueProgress'),false,'loading clears after a failed request');
+  await run('document.querySelector("#bibQueueRetry").click()');
+  await until('document.querySelector(".bib-row")&&!document.querySelector("#bibReviewPreview").inert','later review retry');
+  assert.equal(await run('document.querySelectorAll(".bib-row[data-review-priority=verified], .bib-row[data-review-priority=quick]").length'),0);
   assert.deepEqual(await run('[...document.querySelector("#bibQueueStatus").options].map(o=>o.textContent)'),['미처리 전체','바로 승인 가능','확인 필요','처리 완료','오류','전체']);
   await change('bibQueueStatus','approvable');await until('document.querySelectorAll(".bib-row[data-readiness=approvable]").length>0','approval-ready filter');assert.equal(await run('document.querySelectorAll(".bib-row:not([data-readiness=approvable])").length'),0);
   await change('bibQueueStatus','needs-confirmation');await change('bibQueueIssue','no-candidate');await until('document.querySelectorAll(".bib-row").length>0&&[...document.querySelectorAll(".bib-row")].every(e=>e.dataset.readiness==="needs-confirmation")','confirmation issue filter');
-  const missing=await(await fetch(base+'/api/bibliography/review/queue?'+new URLSearchParams({importId,status:'needs-confirmation',issue:'no-candidate'}))).json();assert.ok(missing.total>0);assert.ok(missing.rows.every(r=>r.reviewIssues.includes('no-candidate')));
+  assert.match(await run('document.querySelector("#bibQueueIssue").selectedOptions[0].textContent'),/^연결할 공식 논문 후보 없음/);
+  assert.match(await text('#bibIssueHelp'),/현재 선택할 수 있는 공식 논문이 없습니다/);
+  const missing=await(await fetch(base+'/api/bibliography/review/queue?'+new URLSearchParams({importId,status:'needs-confirmation',issue:'no-candidate'}))).json();assert.ok(missing.total>0);assert.ok(missing.rows.every(r=>r.primaryIssue==='no-candidate'));
+  assert.equal(Object.values(missing.issueCounts).reduce((sum,n)=>sum+n,0),missing.readinessCounts['needs-confirmation']);
   await change('bibQueueIssue','');
   await change('bibQueueStatus','error');await until('document.querySelectorAll(".bib-row[data-status=error]").length===1','error filter');
   await shot('review-error.png');
   await change('bibQueueStatus','pending');await run('document.querySelector("#bibQueueSearch").value="Vela";document.querySelector("#bibQueueSearch").dispatchEvent(new Event("input"))');await until('document.querySelector("#bibQueueSummary").textContent.includes("현재 필터 600건")','search candidates');
   await run('document.querySelector("[data-review-approve]").click()');assert.equal(await text('#bibReviewApply'),'선택한 1건 최종 승인·적용');
-  await run('document.querySelector("#bibSelectFiltered").click()');await until('document.querySelector("#bibReviewApply").textContent==="선택한 600건 최종 승인·적용"','select entire filter');
+  assert.ok(await run('(()=>{const b=document.querySelector("#bibSelectFiltered");b.click();return b.disabled&&b.textContent==="선택 중…";})()'),'bulk selection reports its pending state immediately');
+  await until('document.querySelector("#bibReviewApply").textContent==="선택한 600건 최종 승인·적용"','select entire filter');
+  await run('document.querySelector("#bibBulkAction [value=dismiss]").click()');
+  assert.equal(await text('#bibSelectedCount'),'후보 제외 600건','visible bulk options update the approval summary');
+  await run('document.querySelector("#bibBulkAction [value=row]").click()');
   await run('(()=>{const s=document.querySelector("[data-review-choice]");s.value="";s.dispatchEvent(new Event("change",{bubbles:true}));})()');assert.equal(await text('#bibReviewApply'),'선택한 599건 최종 승인·적용');
   assert.ok((await text('#bibSelectedCount')).includes('1건은 동작·대상 선택이 필요'));
   await run('document.querySelector("[data-review-conversations]").click()');await until('document.querySelector("#bibContextDialog").open&&document.querySelectorAll("#bibContextMentions .mention").length>0','conversation preview');
   await run('document.querySelector("[data-review-context]").click()');await until('document.querySelectorAll("#bibContextDialog .context-message.target").length>0','surrounding conversation');
   await run('document.querySelector("#bibContextClose").click()');assert.equal(await text('#bibReviewApply'),'선택한 599건 최종 승인·적용','conversation inspection preserves approval choices');
-  await run('document.querySelector("#bibPreviewTitle").scrollIntoView({block:"start"})');await shot('review-selected.png');
+  await run('document.querySelector("#bibReviewViews").scrollIntoView({block:"start"})');await shot('review-selected.png');
   // A delayed search request must not clear choices made on its rendered results.
   await new Promise(resolve=>setTimeout(resolve,300));
   assert.equal(await run('document.querySelector("#bibReviewApply").disabled'),false,await text('#bibSelectedCount'));
-  await run('document.querySelector("#bibReviewApply").click()');
+  assert.ok(await run('(()=>{const b=document.querySelector("#bibReviewApply");b.click();b.click();return b.disabled&&b.getAttribute("aria-busy")==="true"&&b.textContent==="승인 내용 저장 중…";})()'),'approval reports saving and disables repeat clicks');
   for(let i=0;!approvals.length&&i<100;i++)await new Promise(r=>setTimeout(r,25));
   assert.equal(approvals[0]?.selections?.length,599);assert.deepEqual(approvals[0].selections.filter(s=>!['match','separate','dismiss'].includes(s.action)||typeof s.candidateId!=='string'||typeof s.token!=='string'||s.action==='match'&&typeof s.recordId!=='string'),[]);
   await until('document.querySelector("#bibImportStatus")?.textContent.includes("적용 599건")','explicit approval');
+  await until('document.querySelector("#bibReviewApply").getAttribute("aria-busy")==="false"','saving indicator clears');
+  assert.equal(approvals.length,1);
   assert.equal(dialogs.length,0,'the single final approval button replaces an extra confirmation dialog');
   // The confirmation toast is drawn above the open modal dialog, not behind it.
   await until('!document.querySelector("#toast").hidden','approval toast');
@@ -123,7 +172,7 @@ try{
   assert.equal(Object.keys(JSON.parse(await fs.readFile(path.join(state,'bibliography-decisions.json'),'utf8'))).length,599);
   await until('document.querySelector("#bibBundleInfo").textContent.includes("621건")','remaining candidates');
   await change('bibQueueStatus','completed');await until('document.querySelector("#bibQueueSummary").textContent.includes("현재 필터 599건")','completed group');
-  assert.equal(await run(`document.querySelectorAll(".bib-row select option[value^='match|']").length`),0,'completed approvals can only be explicitly merged, not overwritten by ordinary actions');
+  assert.equal(await run(`document.querySelectorAll("[data-review-choice] option[value='match']").length`),0,'completed approvals can only be explicitly merged, not overwritten by ordinary actions');
   await chooseFiles(files);await until('document.querySelector("#bibReviewNotices").textContent.includes("이미 가져온 JSON")','reopen duplicate');
   assert.equal((await(await fetch(base+'/api/bibliography/review/import')).json()).imports.length,1);
   await run('document.querySelector("#bibAdvanced").open=true');await change('bibBatchSize','50');assert.ok((await run('document.querySelector("#bibBundleDownload").href')).includes('batchSize=50'));
@@ -131,9 +180,9 @@ try{
   await call('Page.reload');await until('!!document.querySelector("#bibliographyOpen")','reload');await run('document.querySelector("#bibliographyOpen").click()');await until('document.querySelector("#bibImportStatus")?.textContent.includes("적용 599건")','restore pending manual rows');
   await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
   assert.ok(await run('(()=>{const d=document.querySelector("#bibliographyDialog");return d.scrollWidth<=d.clientWidth+1;})()'),'phone dialog has no horizontal overflow');
-  await run('document.querySelector("#bibPreviewTitle").scrollIntoView({block:"start"})');await shot('review-mobile.png');
+  await run('document.querySelector("#bibReviewViews").scrollIntoView({block:"start"})');await shot('review-mobile.png');
   assert.deepEqual(errors,[]);assert.deepEqual(requests.filter(u=>{const parsed=new URL(u);return ['http:','https:'].includes(parsed.protocol)&&parsed.origin!==new URL(base).origin;}),[]);
-  console.log('Passed: readiness filters, conversation/context preview, incomplete selections do not block 599 explicit approvals, preservation, reload and mobile layout.');
+  console.log('Passed: priority review, readiness filters, conversation/context preview, 599 explicit approvals, preservation, reload and mobile layout.');
 
 }finally{
   ws?.close();if(target)await fetch(endpoint+'/json/close/'+target.id).catch(()=>{});

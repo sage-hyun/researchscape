@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {reviewReadiness} from '../lib/review-readiness.mjs';
+import {reviewReadiness,reviewPriority,primaryReviewIssue} from '../lib/review-readiness.mjs';
 
 const title='A Specific Inertial Motion Representation Learning Research Paper';
 const record={recordId:'doi:10.4242/one',title,doi:['10.4242/one'],arxiv:[]};
@@ -43,4 +43,33 @@ test('a prepared separate decision remains distinct from dismissal, and old deci
   for(const status of ['preserved','applied'])assert.equal(reviewReadiness({...row,status},input).readiness,'completed');
   assert.equal(reviewReadiness({...row,status:'error'},input).readiness,'error');
   assert.equal(reviewReadiness(row,null).readiness,'error');
+});
+
+test('priority requires current identity evidence for bulk selection and defers conflicts, competing versions and unsubstantiated claims',()=>{
+  const order=(entry,inputData,target=record)=>reviewPriority({...entry,...reviewReadiness(entry,inputData)},inputData,new Map(),target);
+  const identifier={title:'ShortName',identifiers:[{kind:'doi',key:record.recordId}]};
+  const weak={...row,evidence:[{type:'explicit-alias-expansion'}]},acronym={title:'ShortName'};
+  assert.equal(order(row,identifier).priorityGroup,'verified');
+  assert.ok(order(row,identifier).priorityOrder<order(row,input).priorityOrder);
+  assert.equal(order(weak,acronym).priorityGroup,'quick');
+  assert.equal(order(weak,acronym,null).priorityGroup,'later');
+  assert.equal(order({...weak,snapshotNotice:'changed'},acronym).priorityGroup,'later');
+  assert.equal(order({...row,snapshotNotice:'changed'},input).priorityGroup,'quick');
+  assert.equal(order({...row,verification:{status:'conflict'}},identifier).priorityGroup,'later');
+  assert.equal(order({...row,evidence:[{type:'possible-work-version'}]},identifier).priorityGroup,'later');
+  assert.equal(order({...row,candidates:[record,{...record,recordId:'arxiv:2401.12345'}]},input).priorityGroup,'later');
+  assert.equal(order({...row,status:'ready',defaultAction:'separate'},input,null).priorityGroup,'later');
+  assert.equal(order({...weak,duplicateRecommendations:[{otherPaperId:record.recordId,decision:'uncertain'}]},acronym).priorityGroup,'later');
+});
+
+test('every combination of review reasons has one primary reason in action order',()=>{
+  const order=['blocked','no-candidate','version','stale','duplicate','target','identity'];
+  for(let mask=0;mask<2**order.length;mask++){
+    const reviewIssues=order.filter((_,index)=>mask&(2**index));
+    const first=reviewIssues[0]||'target';
+    assert.equal(primaryReviewIssue({readiness:'needs-confirmation',reviewIssues:[...reviewIssues].reverse()}),first);
+  }
+  const row={readiness:'needs-confirmation',reviewIssues:['no-candidate','duplicate'],recommendedMergeTarget:{paperId:'existing'}};
+  assert.equal(primaryReviewIssue(row),'duplicate');
+  assert.equal(primaryReviewIssue({...row,readiness:'approvable'}),null);
 });

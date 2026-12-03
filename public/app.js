@@ -244,13 +244,13 @@ for(const [key,id] of [['from','dateFrom'],['to','dateTo']]){const value=initial
 if(state.range.from&&state.range.to&&state.range.from>state.range.to){state.range={...state.range,from:'',to:''};$('#dateError').textContent='날짜 순서가 잘못되어 전체 기간을 표시합니다.';$('#dateError').hidden=false;}
 load().catch(e=>{toast('데이터를 불러오지 못했습니다: '+e.message);$('#graphCount').textContent='서버 연결을 확인해주세요.';});
 
-let bibTimer=null,bibWasRunning=false;
+let bibTimer=null,bibWasRunning=false,bibCommand='';
 async function refreshBibDialog(){
   clearTimeout(bibTimer);
   try{
     const data=await api('/api/bibliography'),job=data.job||{};
     window.ResearchscapeBibliographyReview?.refresh(data);
-    $('#bibSync').disabled=!!job.running;$('#bibStop').hidden=!job.running;
+    $('#bibSync').disabled=!!bibCommand||!!job.running;$('#bibStop').hidden=!job.running;
     $('#bibStatus').innerHTML=job.running?`<strong>조회 중 ${num(job.completed)} / ${num(job.total)}</strong><span>${esc(job.current||'준비 중')}</span>`:`<strong>${['error','interrupted'].includes(job.stage)?'조회 중단':job.finishedAt?'최근 조회 완료':'조회 대기'}</strong><span>${num(data.recordCount)}개 서지 레코드 · 조회 오류 ${num(data.lookupErrors)}건${job.error?' · '+esc(job.error):''}</span>`;
     $('#bibStats').innerHTML=`<span><strong>${num(data.stats.metadataVerified)}</strong> 공식정보 연결</span><span><strong>${num(data.stats.mergedCandidates)}</strong> 후보 병합</span><span><strong>${num(data.stats.recoveredCitationPapers)}</strong> 인용 메타데이터 복원</span><span><strong>${num(data.stats.needsMetadataReview)}</strong> 연결 검토</span>`;
     const d=data.diagnostics||{},summary=d.summary||{},lookup=d.lookupSummary||{};
@@ -258,13 +258,23 @@ async function refreshBibDialog(){
     if(bibWasRunning&&!job.running){if(!$('#drawer').hidden)closeDrawer();await load();toast(job.stage==='complete'?'서지정보 조회와 확실한 중복 정리를 마쳤습니다.':'서지 조회가 중단되었습니다. 저장된 결과에서 다시 시작할 수 있습니다.');}
     bibWasRunning=!!job.running;
     if(job.running&&$('#bibliographyDialog').open)bibTimer=setTimeout(refreshBibDialog,1800);
-  }catch(e){$('#bibStatus').textContent=e.message;}
+  }catch(e){$('#bibStatus').textContent=e.message;window.ResearchscapeBibliographyReview?.showLoadError(e.message);}
 }
 $('#bibliographyOpen').onclick=()=>{$('#bibliographyDialog').showModal();refreshBibDialog();};
 $('#closeBibliography').onclick=()=>$('#bibliographyDialog').close();
 $('#bibliographyDialog').addEventListener('close',()=>clearTimeout(bibTimer));
-$('#bibSync').onclick=async()=>{try{await post('/api/bibliography/sync',{limit:Number($('#bibLimit').value)});bibWasRunning=true;refreshBibDialog();}catch(e){toast(e.message);}};
-$('#bibStop').onclick=async()=>{try{await post('/api/bibliography/stop');await refreshBibDialog();}catch(e){toast(e.message);}};
+async function runBibliographyCommand(action,button,pending,defaultLabel){
+  if(bibCommand)return;
+  bibCommand=action;button.disabled=true;button.textContent=pending;button.setAttribute('aria-busy','true');
+  try{
+    await post('/api/bibliography/'+action,action==='sync'?{limit:Number($('#bibLimit').value)}:{});
+    if(action==='sync')bibWasRunning=true;
+    await refreshBibDialog();
+  }catch(e){toast(e.message);}
+  finally{bibCommand='';$('#bibSync').disabled=bibWasRunning;button.disabled=action==='sync'&&bibWasRunning;button.textContent=defaultLabel;button.setAttribute('aria-busy','false');}
+}
+$('#bibSync').onclick=e=>runBibliographyCommand('sync',e.currentTarget,'조회 시작 중…','공식 서지정보 조회');
+$('#bibStop').onclick=e=>runBibliographyCommand('stop',e.currentTarget,'조회 중단 중…','조회 중단');
 document.addEventListener('click',async e=>{
   const match=e.target.closest('[data-bib-match]'),separate=e.target.closest('[data-bib-separate]'),unmerge=e.target.closest('[data-unmerge]'),reset=e.target.closest('[data-bib-reset]');
   if(!match&&!separate&&!unmerge&&!reset)return;

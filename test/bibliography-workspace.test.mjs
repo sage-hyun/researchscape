@@ -130,12 +130,56 @@ test('approval-readiness partitions pending rows while issue and evidence filter
   const all=h.workspace.view({importId:'fixture',status:'all'}),before=structuredClone([h.decisions,h.reviews,h.raw,h.imported]);
   const ready=h.workspace.view({importId:'fixture',status:'approvable'}),confirm=h.workspace.view({importId:'fixture',status:'needs-confirmation'});
   assert.equal(ready.total+confirm.total,all.groups.pending);assert.equal(ready.total,0);
+  const categories=Object.keys(confirm.issueCounts);
+  const grouped=categories.flatMap(issue=>h.workspace.view({importId:'fixture',status:'needs-confirmation',issue,ids:'selectable'}).rows);
+  assert.equal(Object.values(confirm.issueCounts).reduce((sum,n)=>sum+n,0),confirm.total);
+  assert.deepEqual(grouped.map(r=>r.candidateId).sort(),confirm.rows.map(r=>r.candidateId).sort());
   const q=h.workspace.view({importId:'fixture',status:'needs-confirmation',issue:'blocked',evidence:'exact-title',ids:'selectable',limit:1});
   assert.equal(q.total,1);assert.equal(q.rows[0].candidateId,'name:coma');assert.equal(q.selections.length,1);assert.ok(q.selections[0].allowedActions.includes('dismiss'));assert.equal(q.issueCounts.blocked,1);
   assert.equal(q.rows[0].contextPaperId,h.resolved.redirects['name:coma']);assert.equal(JSON.stringify(q).includes('KEEP0001'),false);
   assert.equal(h.workspace.view({importId:'fixture',status:'needs-confirmation',issue:'no-candidate'}).total,2);
+  assert.equal(h.workspace.view({importId:'fixture',issue:'identity'}).total,1);
+  const overlap=h.workspace.view({importId:'fixture',issue:'identity',issueScope:'all'});
+  assert.ok(overlap.rows.some(r=>r.primaryIssue!=='identity'&&r.reviewIssues.includes('identity')));
   assert.deepEqual([h.decisions,h.reviews,h.raw,h.imported],before);assert.equal(h.writes,0);
   assert.throws(()=>h.workspace.view({issue:'invented'}),e=>e.code==='INVALID_FILTER');
+});
+
+test('an imported publication choice defaults to its existing paper even with an identically titled preprint',()=>{
+  const h=fixture(),published=h.store.records['doi:10.1234/resnet'];
+  const id={key:'arxiv:1512.03385',kind:'arxiv',value:'1512.03385',url:'https://arxiv.org/abs/1512.03385'};
+  h.store.records[id.key]={id:id.key,title:published.title,provider:'arXiv',identifiers:[id],authors:[],url:id.url};
+  h.decisions['name:nmal']={action:'match',recordId:published.id};
+  h.decisions['name:videotoimu']={action:'match',recordId:id.key};
+  h.store.proposedLinks['name:resnet'].recordIds.push(id.key);
+  h.refresh();
+  const r=h.row('name:resnet');
+  assert.equal(r.candidates.length,2);
+  assert.deepEqual([r.defaultAction,r.recordId,r.targetPaperId,r.recommendedMergeTarget.paperId],['merge',published.id,published.id,published.id]);
+  assert.equal(r.readiness,'needs-confirmation');
+  const bulk=h.workspace.view({importId:'fixture',ids:'selectable'}).selections.find(s=>s.candidateId===r.candidateId);
+  assert.equal(bulk.targetToken,r.targetToken);
+  assert.equal(bulk.action,'merge');
+  assert.equal(h.writes,0);
+  const result=h.workspace.apply({importId:'fixture',approved:true,selections:[bulk]});
+  assert.equal(result.merged,1);
+  assert.equal(h.resolved.redirects['name:resnet'],published.id);
+  assert.equal(h.resolved.redirects['name:videotoimu'],id.key);
+});
+
+test('priority partitions pending rows and bulk selection includes only independently verified links',()=>{
+  const h=fixture();
+  const coma=h.imported.rows[0],source=h.raw.papers.find(p=>p.id===coma.candidateId);
+  source.aliases=[h.store.records[coma.verification.record.recordId].title];
+  coma.verification.status='verified';
+  h.raw.papers.find(p=>p.id==='name:resnet').count=1000;
+  h.refresh();
+  const options={importId:'fixture',sort:'priority'},first=h.workspace.view({...options,lane:'first'}),later=h.workspace.view({...options,lane:'later'}),verified=h.workspace.view({...options,lane:'verified',ids:'selectable'});
+  assert.deepEqual(first.rows.map(r=>[r.candidateId,r.priorityGroup]),[['name:coma','verified'],['name:resnet','quick']]);
+  assert.equal(first.total+later.total,h.workspace.view(options).total);
+  assert.deepEqual(verified.selections.map(s=>s.candidateId),['name:coma']);
+  assert.equal(first.verifiedTotal,1);
+  assert.equal(h.writes,0);
 });
 
 test('a stale ResNet pair uses current official metadata to preselect its first existing target without approving it',()=>{

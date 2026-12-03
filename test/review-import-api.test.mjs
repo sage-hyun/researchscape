@@ -70,7 +70,7 @@ test('one download, one import of 1,100+ decisions above 2MB, restart, approval 
     await fs.writeFile(path.join(temp,'hold'),'1');await start();
     // ---- the default screen and one download ----
     const page=await(await fetch(url+'/')).text();
-    for(const text of ['전체 LLM 검토 JSON 다운로드','LLM 검토 결과 JSON 가져오기','검토 결과 미리보기','최종 승인·적용','고급 설정','/api/bibliography/export?format=bundle'])assert.ok(page.includes(text),text);
+    for(const text of ['전체 LLM 검토 JSON 다운로드','LLM 검토 결과 JSON 가져오기','data-review-view="first"','최종 승인·적용','고급 설정','/api/bibliography/export?format=bundle'])assert.ok(page.includes(text),text);
     assert.ok(page.indexOf('id="bibExportGroup"')>page.indexOf('<details class="bib-advanced"'),'per-group and per-page downloads live under advanced settings');
     const initial=await get('/api/bibliography');assert.deepEqual(initial.reviewTotals,{withCandidates:559,withoutCandidates:561});assert.equal(initial.reviewImport,null);
     const before=await get('/api/overview'),keyedBefore=await get('/api/paper?id='+encodeURIComponent(keyedId)),specificBefore=before.papers.find(p=>p.id===titleId);
