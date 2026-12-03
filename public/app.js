@@ -31,8 +31,18 @@ const sourceFilterLabels={all:'전체 대화','non-coursework':'수업·과제 �
 const categoryBadges=counts=>Object.entries(categoryLabels).filter(([key])=>counts?.[key]).map(([key,name])=>`<span class="source-tag ${key}">${name} ${num(counts[key])}</span>`).join('');
 let state={papers:[],selected:null,filtered:[],view:'graph',role:'',offset:0,mentions:[],metric:'count',range:{from:'',to:'',category:'all',project:''}}, renderVersion=0, detailVersion=0, loadVersion=0, lastFocus=null;
 const scopedUrl=(url,params={},range=state.range)=>url+'?'+new URLSearchParams({...range,...params});
+// Modal dialogs live in the browser's top layer, which no z-index can reach. A manual popover is
+// placed in the same layer each time it opens, so the toast shows above whichever dialog is open.
+const toastBox=$('#toast'),toastLayer=typeof toastBox.showPopover==='function';
+if(toastLayer)toastBox.popover='manual';
 let toastTimer;
-function toast(message){$('#toast').textContent=message;$('#toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').hidden=true,4500);}
+function hideToast(){if(toastLayer&&toastBox.matches(':popover-open'))toastBox.hidePopover();toastBox.hidden=true;}
+function toast(message){
+  toastBox.textContent=message;clearTimeout(toastTimer);
+  if(toastLayer){if(toastBox.matches(':popover-open'))toastBox.hidePopover();toastBox.hidden=false;toastBox.showPopover();}
+  else{const host=[...document.querySelectorAll('dialog[open]')].at(-1)||document.body;if(toastBox.parentElement!==host)host.append(toastBox);toastBox.hidden=false;}
+  toastTimer=setTimeout(hideToast,4500);
+}
 async function api(url,options={}) {
   const res=await fetch(appUrl(url),{...options,headers:options.body?{'Content-Type':'application/json'}:undefined});
   const data=await res.json();if(!res.ok){const error=new Error(data.error||'요청에 실패했습니다.');error.code=data.code;error.status=res.status;throw error;}return data;
@@ -234,29 +244,37 @@ for(const [key,id] of [['from','dateFrom'],['to','dateTo']]){const value=initial
 if(state.range.from&&state.range.to&&state.range.from>state.range.to){state.range={...state.range,from:'',to:''};$('#dateError').textContent='날짜 순서가 잘못되어 전체 기간을 표시합니다.';$('#dateError').hidden=false;}
 load().catch(e=>{toast('데이터를 불러오지 못했습니다: '+e.message);$('#graphCount').textContent='서버 연결을 확인해주세요.';});
 
-let bibTimer=null,bibWasRunning=false;
+let bibTimer=null,bibWasRunning=false,bibCommand='';
 async function refreshBibDialog(){
   clearTimeout(bibTimer);
   try{
     const data=await api('/api/bibliography'),job=data.job||{};
     window.ResearchscapeBibliographyReview?.refresh(data);
-    $('#bibSync').disabled=!!job.running;$('#bibStop').hidden=!job.running;
+    $('#bibSync').disabled=!!bibCommand||!!job.running;$('#bibStop').hidden=!job.running;
     $('#bibStatus').innerHTML=job.running?`<strong>조회 중 ${num(job.completed)} / ${num(job.total)}</strong><span>${esc(job.current||'준비 중')}</span>`:`<strong>${['error','interrupted'].includes(job.stage)?'조회 중단':job.finishedAt?'최근 조회 완료':'조회 대기'}</strong><span>${num(data.recordCount)}개 서지 레코드 · 조회 오류 ${num(data.lookupErrors)}건${job.error?' · '+esc(job.error):''}</span>`;
     $('#bibStats').innerHTML=`<span><strong>${num(data.stats.metadataVerified)}</strong> 공식정보 연결</span><span><strong>${num(data.stats.mergedCandidates)}</strong> 후보 병합</span><span><strong>${num(data.stats.recoveredCitationPapers)}</strong> 인용 메타데이터 복원</span><span><strong>${num(data.stats.needsMetadataReview)}</strong> 연결 검토</span>`;
     const d=data.diagnostics||{},summary=d.summary||{},lookup=d.lookupSummary||{};
     $('#bibDiagnostics').innerHTML=`<details><summary>미연결 원인 진단</summary><p>미조회 ${num(summary['not-searched'])} · 조회 실패 ${num(summary['lookup-failed'])} · 검색 결과 없음 ${num(summary['search-miss'])} · 결과는 있으나 매칭 실패 ${num(summary['matching-failed'])} · 충돌 ${num(summary.conflict)} · 근거 부족 ${num(summary['insufficient-evidence'])}</p><p>전체 조회 로그: 429 제한 ${num(lookup['rate-limited'])} · 접근 거부 ${num(lookup['access-denied'])} · 제공자 대기 ${num(lookup['provider-cooldown'])} · HTTP 오류 ${num(lookup['http-error'])} · 네트워크/응답 오류 ${num((lookup['transport-error']||0)+(lookup['invalid-response']||0)+(lookup['transport-or-parse-error']||0))}</p><p>검색 결과 없음은 논문 미존재 판정이 아닙니다. 구형 로그의 상세 원인을 복원할 수 없는 경우 별도로 집계합니다.</p></details>`;
-    $('#bibQueue').innerHTML='<h3>확인이 필요한 연결 후보</h3>'+(data.queue.length?data.queue.slice(0,60).map(q=>`<article class="bib-review"><h4>${esc(q.title)}</h4><p>${num(q.count)}회 언급 · ${esc(bibliographyReason(q.reason))}</p>${q.suggestions.map(s=>`<div class="bib-suggestion"><strong>${esc(s.record.title)}</strong><small>${esc(s.record.authors.slice(0,4).join(', '))} · ${esc(s.record.year||'연도 미상')} · ${esc(s.record.provider)} · 제목 유사도 ${s.score.toFixed(2)}</small><a href="${esc(s.record.url)}" target="_blank" rel="noopener noreferrer">논문 근거 ↗</a><button class="button" data-bib-match="${esc(q.id)}" data-record="${esc(s.recordId)}">이 논문으로 연결</button></div>`).join('')}<button class="text-button" data-bib-separate="${esc(q.id)}">연결하지 않고 따로 유지</button></article>`).join(''):'<p class="drawer-help">현재 연결 검토 후보가 없습니다. 서지정보를 조회하면 확실한 항목은 자동 연결하고, 애매한 연결만 이곳에 표시합니다. 정보가 부족한 미연결 항목은 LLM 검토용 JSON에 포함됩니다.</p>');
-    if(data.queue.length>60)$('#bibQueue').insertAdjacentHTML('beforeend',`<p class="drawer-help">상위 60개를 표시했습니다. 전체 ${num(data.queue.length)}개는 검토 JSON으로 받을 수 있습니다.</p>`);
     if(bibWasRunning&&!job.running){if(!$('#drawer').hidden)closeDrawer();await load();toast(job.stage==='complete'?'서지정보 조회와 확실한 중복 정리를 마쳤습니다.':'서지 조회가 중단되었습니다. 저장된 결과에서 다시 시작할 수 있습니다.');}
     bibWasRunning=!!job.running;
     if(job.running&&$('#bibliographyDialog').open)bibTimer=setTimeout(refreshBibDialog,1800);
-  }catch(e){$('#bibStatus').textContent=e.message;}
+  }catch(e){$('#bibStatus').textContent=e.message;window.ResearchscapeBibliographyReview?.showLoadError(e.message);}
 }
 $('#bibliographyOpen').onclick=()=>{$('#bibliographyDialog').showModal();refreshBibDialog();};
 $('#closeBibliography').onclick=()=>$('#bibliographyDialog').close();
 $('#bibliographyDialog').addEventListener('close',()=>clearTimeout(bibTimer));
-$('#bibSync').onclick=async()=>{try{await post('/api/bibliography/sync',{limit:Number($('#bibLimit').value)});bibWasRunning=true;refreshBibDialog();}catch(e){toast(e.message);}};
-$('#bibStop').onclick=async()=>{try{await post('/api/bibliography/stop');await refreshBibDialog();}catch(e){toast(e.message);}};
+async function runBibliographyCommand(action,button,pending,defaultLabel){
+  if(bibCommand)return;
+  bibCommand=action;button.disabled=true;button.textContent=pending;button.setAttribute('aria-busy','true');
+  try{
+    await post('/api/bibliography/'+action,action==='sync'?{limit:Number($('#bibLimit').value)}:{});
+    if(action==='sync')bibWasRunning=true;
+    await refreshBibDialog();
+  }catch(e){toast(e.message);}
+  finally{bibCommand='';$('#bibSync').disabled=bibWasRunning;button.disabled=action==='sync'&&bibWasRunning;button.textContent=defaultLabel;button.setAttribute('aria-busy','false');}
+}
+$('#bibSync').onclick=e=>runBibliographyCommand('sync',e.currentTarget,'조회 시작 중…','공식 서지정보 조회');
+$('#bibStop').onclick=e=>runBibliographyCommand('stop',e.currentTarget,'조회 중단 중…','조회 중단');
 document.addEventListener('click',async e=>{
   const match=e.target.closest('[data-bib-match]'),separate=e.target.closest('[data-bib-separate]'),unmerge=e.target.closest('[data-unmerge]'),reset=e.target.closest('[data-bib-reset]');
   if(!match&&!separate&&!unmerge&&!reset)return;
